@@ -29,4 +29,5 @@ target_link_libraries(create-disp
     gralloc
     ${LIBDRM_LIBRARIES}
     ${SYSTEMD_LIBRARIES}
+    sync
 )

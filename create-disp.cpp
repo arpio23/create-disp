@@ -23,6 +23,8 @@
 #include <atomic>
 #include <csignal>
 
+#include <sync/sync.h>
+
 #include <systemd/sd-daemon.h>
 
 #include <hybris/hwc2/hwc2_compatibility_layer.h>
@@ -684,10 +686,13 @@ void swap_to_buff(void *data, int poll_id, int drm_fd) {
     if (error != HWC2_ERROR_NONE) {
         std::cerr << "Failed to present display: " << error << std::endl;
     }
-    if (presentFence >= 0)
-        close(presentFence);
 
     evdi_swap_ack(poll_id, drm_fd);
+
+    if(presentFence != -1){
+        sync_wait(presentFence, -1);
+        close(presentFence);
+    }
 }
 
 void destroy_buff(void *data, int poll_id, int drm_fd) {
