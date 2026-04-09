@@ -61,11 +61,9 @@ struct drm_evdi_connect {
 
 enum poll_event_type {
     none,
-    add_buf,
-    get_buf,
+    disp_pwr,
     destroy_buf,
-    swap_to,
-    create_buf
+    swap_to
 };
 
 struct drm_evdi_get_fd {
@@ -88,6 +86,7 @@ struct Display {
     uint32_t stride = 0;
     hwc2_compat_display_t* hwcDisplay = nullptr;
     hwc2_compat_layer_t* layer = nullptr;
+    bool powerOn = false;
 };
 
 struct BufferEntry {
@@ -97,7 +96,7 @@ struct BufferEntry {
 
 int drm_fd;
 hwc2_compat_device_t* hwcDevice;
-static constexpr size_t kExpectedHandles = 4096;
+static constexpr size_t kExpectedHandles = 10;
 
 static const int kMaxDriverDisplays = 5;
 static std::unordered_map<int, BufferEntry> g_buffers;
@@ -289,7 +288,6 @@ void onHotplugReceived(HWC2EventListener*,
             return;
         }
 
-        hwc2_compat_display_set_power_mode(D.hwcDisplay, HWC2_POWER_MODE_ON);
         if (drm_ready && drm_fd >= 0)
             update_display(drv_id);
         else
@@ -388,6 +386,42 @@ static bool import_buffer(int drm_fd, int display_id, int id, BufferEntry& out)
     return true;
 }
 
+void handle_disp_pwr(void *data, int /*poll_id*/, int drm_fd)
+{
+    struct { int display_id; bool power_on; } ex;
+    memcpy(&ex, data, sizeof(ex));
+
+    const int display_id = ex.display_id;
+    const bool power_on = ex.power_on;
+
+    Display& D = get_or_create_display(display_id);
+
+    hwc2_compat_display_set_power_mode(D.hwcDisplay, power_on ? HWC2_POWER_MODE_ON : HWC2_POWER_MODE_OFF);
+
+    D.powerOn = power_on;
+
+}
+
+void destroy_buff(void *data, int /*poll_id*/, int drm_fd)
+{
+    struct { int buf_id; } ex;
+    memcpy(&ex, data, sizeof(ex));
+
+    auto it = g_buffers.find(ex.buf_id);
+    if (it != g_buffers.end())
+    {
+        auto& entry = it->second;
+
+        if (entry.rwb)
+            delete entry.rwb;
+
+        if (entry.handle)
+            hybris_gralloc_release(entry.handle, 1);
+
+        g_buffers.erase(it);
+    }
+}
+
 void swap_to_buff(void *data, int /*poll_id*/, int drm_fd)
 {
     struct { int id; int display_id; } ex;
@@ -397,6 +431,11 @@ void swap_to_buff(void *data, int /*poll_id*/, int drm_fd)
     const int display_id = ex.display_id;
 
     Display& D = get_or_create_display(display_id);
+
+    if(!D.powerOn){
+        hwc2_compat_display_set_power_mode(D.hwcDisplay, HWC2_POWER_MODE_ON);
+        D.powerOn = true;
+    }
 
     drm_evdi_flipped vs{ .display_id = (uint32_t)display_id };
 
@@ -486,7 +525,6 @@ int update_display(int display_id) {
     if (!D.hwcDisplay) {
         long long hwc_id = g_drv_to_hwc[display_id];
         D.hwcDisplay = hwc2_compat_device_get_display_by_id(hwcDevice, (hwc2_display_t)hwc_id);
-        if (D.hwcDisplay) hwc2_compat_display_set_power_mode(D.hwcDisplay, HWC2_POWER_MODE_ON);
     }
 
     if (config->width <= 0 || config->height <= 0) {
@@ -511,8 +549,8 @@ int update_display(int display_id) {
         }
         D.layer = hwc2_compat_display_create_layer(D.hwcDisplay);
 
-        hwc2_compat_layer_set_composition_type(D.layer, HWC2_COMPOSITION_CLIENT);
         hwc2_compat_layer_set_blend_mode(D.layer, HWC2_BLEND_MODE_NONE);
+        hwc2_compat_layer_set_composition_type(D.layer, HWC2_COMPOSITION_CLIENT);
         hwc2_compat_layer_set_source_crop(D.layer, 0.0f, 0.0f, config->width, config->height);
         hwc2_compat_layer_set_display_frame(D.layer, 0, 0, config->width, config->height);
         hwc2_compat_layer_set_visible_region(D.layer, 0, 0, config->width, config->height);
@@ -547,6 +585,12 @@ static void poll_thread_main() {
         case swap_to:
             swap_to_buff(poll_cmd.data, poll_cmd.poll_id, drm_fd);
             break;
+        case destroy_buf:
+            destroy_buff(poll_cmd.data, poll_cmd.poll_id, drm_fd);
+            break;
+        case disp_pwr:
+            handle_disp_pwr(poll_cmd.data, poll_cmd.poll_id, drm_fd);
+            break;    
         default:
             break;
         }
